@@ -103,6 +103,17 @@ export interface ToolCallDelta {
 /** Incremental content produced by the streamed completion. */
 export interface ChatCompletionDelta {
   content?: string;
+  /**
+   * The model's reasoning for this chunk, on providers that stream its
+   * working-out separately from `content` (DeepSeek, and the vLLM / SGLang
+   * reasoning parsers that copy its shape). A chunk carrying reasoning usually
+   * has no `content` at all.
+   *
+   * A **response** field only: the same providers reject a request whose
+   * messages carry it back, so a consumer that keeps reasoning for display must
+   * keep it out of the next turn's history.
+   */
+  reasoning_content?: string;
   tool_calls?: ToolCallDelta[];
 }
 

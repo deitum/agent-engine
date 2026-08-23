@@ -1222,6 +1222,11 @@ export async function runDeepAgentStream(
   // on the model (`turn-timer.ts`).
   const timer = createTurnTimer('deepagent');
   let spoken = false;
+  // Noted apart from `firstToken`: on a reasoning model the first thing the turn
+  // produces is its working-out, often seconds ahead of a word of the answer.
+  // Folded into one number, that gap reads as gateway latency and sends the next
+  // reader looking for it in the wrong place.
+  let thought = false;
   // How much of the turn the agent chose to plan and delegate, counted for the
   // timing line (see the `finally` below).
   let planned = 0;
@@ -1231,6 +1236,10 @@ export async function runDeepAgentStream(
         if (event.type === 'text' && !spoken) {
           spoken = true;
           timer.note('firstToken', `${timer.since()}ms`);
+        }
+        if (event.type === 'reasoning' && !thought) {
+          thought = true;
+          timer.note('firstReasoning', `${timer.since()}ms`);
         }
         if (event.type === 'todos') {
           planned += 1;
@@ -1259,17 +1268,18 @@ export async function runDeepAgentStream(
   // The turn's text, token by token, for a run somebody is watching. Its
   // callbacks belong to this model instance alone, and its middleware to the
   // main agent alone — that is what scopes the stream to the answer the user is
-  // reading (`llm/token-stream.ts`).
+  // reading (`llm/token-stream.ts`). The same scoping is what makes the
+  // reasoning beside it safe to relay: it is this call's working-out, not the
+  // summarizer's and not a sub-agent's.
   const tokenStream = options.tokens
-    ? createTokenStream(
-        deps.createMiddleware,
-        (delta) => emit({ type: 'text', delta }),
-        (repetition) => {
+    ? createTokenStream(deps.createMiddleware, (delta) => emit({ type: 'text', delta }), {
+        onReasoning: (delta) => emit({ type: 'reasoning', delta }),
+        onRepetition: (repetition) => {
           stuck = true;
           warn(repetitionMessage(repetition));
           guard.abort();
         },
-      )
+      })
     : null;
 
   // The graph runs under both: whichever fires first ends the turn, and which
