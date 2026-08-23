@@ -14,23 +14,40 @@ const createMiddleware = (config: unknown): unknown => config;
 
 /** The handler as langchain calls it, with the two callbacks we implement. */
 interface Callbacks {
-  handleLLMNewToken: (token: string, idx: unknown, runId: string) => void;
+  handleLLMNewToken: (
+    token: string,
+    idx: unknown,
+    runId: string,
+    parentRunId?: unknown,
+    tags?: unknown,
+    fields?: { chunk?: { message?: { additional_kwargs?: { reasoning_content?: unknown } } } },
+  ) => void;
   handleLLMEnd: (output: unknown, runId: string) => void;
 }
 
 /** One finished call, in the shape `handleLLMEnd` receives. */
 const ended = (id: string) => ({ generations: [[{ message: { id } }]] });
 
+/**
+ * A chunk as `@langchain/openai` reports one whose provider sent reasoning: the
+ * token is the chunk's text, which such a chunk does not have, and the working
+ * out rides along on `additional_kwargs`.
+ */
+const thinking = (reasoning: unknown) => ({
+  chunk: { message: { additional_kwargs: { reasoning_content: reasoning } } },
+});
+
 function build() {
   const deltas: string[] = [];
+  const reasoning: string[] = [];
   const stuck: Repetition[] = [];
-  const stream = createTokenStream(
-    createMiddleware,
-    (delta) => deltas.push(delta),
-    (repetition) => stuck.push(repetition),
-  );
+  const stream = createTokenStream(createMiddleware, (delta) => deltas.push(delta), {
+    onReasoning: (delta) => reasoning.push(delta),
+    onRepetition: (repetition) => stuck.push(repetition),
+  });
   return {
     deltas,
+    reasoning,
     stuck,
     stream,
     handler: stream.callbacks[0] as Callbacks,
@@ -144,6 +161,92 @@ test('the watch starts over for each model call', async () => {
   });
 
   assert.deepEqual(stuck, []);
+});
+
+/**
+ * A reasoning model streams its working-out beside the answer, in chunks whose
+ * text is empty. Both belong to the same call, and neither belongs in the other.
+ */
+test('reasoning reaches its own sink, and the answer reaches the other', async () => {
+  const { deltas, reasoning, handler, middleware } = build();
+
+  await middleware.wrapModelCall({}, () => {
+    handler.handleLLMNewToken('', 0, 'run-1', undefined, undefined, thinking('Weighing '));
+    handler.handleLLMNewToken('', 0, 'run-1', undefined, undefined, thinking('the options.'));
+    handler.handleLLMNewToken('The answer', 0, 'run-1');
+    handler.handleLLMEnd(ended('chatcmpl-1'), 'run-1');
+    return Promise.resolve({});
+  });
+
+  assert.deepEqual(reasoning, ['Weighing ', 'the options.']);
+  assert.deepEqual(deltas, ['The answer']);
+});
+
+/**
+ * `streamedIds` exists so the projection can skip text that has already gone out
+ * as tokens. A call that produced only reasoning has no text to skip — recording
+ * it would suppress the answer of the next call assembling into the same message.
+ */
+test('a call that streamed only reasoning is not recorded as streamed', async () => {
+  const { deltas, reasoning, handler, middleware, stream } = build();
+
+  await middleware.wrapModelCall({}, () => {
+    handler.handleLLMNewToken('', 0, 'run-2', undefined, undefined, thinking('Still thinking'));
+    handler.handleLLMEnd(ended('chatcmpl-thought'), 'run-2');
+    return Promise.resolve({});
+  });
+
+  assert.deepEqual(reasoning, ['Still thinking']);
+  assert.deepEqual(deltas, []);
+  assert.equal(stream.streamedIds.size, 0);
+});
+
+/** The summarizer's working-out is no more the user's business than its text. */
+test('reasoning from a call outside the agent’s own is dropped', () => {
+  const { reasoning, handler } = build();
+
+  handler.handleLLMNewToken('', 0, 'run-summary', undefined, undefined, thinking('Compacting'));
+
+  assert.deepEqual(reasoning, []);
+});
+
+/**
+ * Circling the same option is what working something out looks like. Feeding the
+ * repetition watch from reasoning would end a turn on its best thinking.
+ */
+test('reasoning does not feed the repetition watch', async () => {
+  const { reasoning, stuck, handler, middleware } = build();
+
+  await middleware.wrapModelCall({}, () => {
+    for (let i = 0; i < 8; i += 1) {
+      handler.handleLLMNewToken('', 0, 'run-1', undefined, undefined, thinking(STUCK_LINE));
+    }
+    handler.handleLLMEnd(ended('chatcmpl-1'), 'run-1');
+    return Promise.resolve({});
+  });
+
+  assert.deepEqual(stuck, []);
+  assert.equal(reasoning.length, 8);
+});
+
+/**
+ * Providers vary in how they close the reasoning half: some send an empty string
+ * before the first real fragment, some a `null` on the final chunk. Neither is a
+ * thought, and a consumer that opened a block for one would show an empty one.
+ */
+test('an empty or absent reasoning field is not a delta', async () => {
+  const { deltas, reasoning, handler, middleware } = build();
+
+  await middleware.wrapModelCall({}, () => {
+    handler.handleLLMNewToken('', 0, 'run-1', undefined, undefined, thinking(''));
+    handler.handleLLMNewToken('', 0, 'run-1', undefined, undefined, thinking(null));
+    handler.handleLLMNewToken('', 0, 'run-1', undefined, undefined, { chunk: {} });
+    handler.handleLLMNewToken('', 0, 'run-1');
+    return Promise.resolve({});
+  });
+
+  assert.deepEqual(reasoning, []);
+  assert.deepEqual(deltas, []);
 });
 
 /** The gate closes even when the model call it wraps throws. */

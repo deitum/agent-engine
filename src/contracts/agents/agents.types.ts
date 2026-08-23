@@ -334,6 +334,22 @@ export interface DeepAgentAnswerRequest {
 export type DeepAgentStreamEvent =
   /** Incremental assistant text (the agent's narration and its final answer). */
   | { type: 'text'; delta: string }
+  /**
+   * Incremental *reasoning* text — the model's own working-out, which a
+   * reasoning-capable provider streams beside the answer (as
+   * `delta.reasoning_content`) rather than inside it. Never part of the answer,
+   * and never replayed to the model: a provider that emitted it rejects being
+   * handed it back.
+   *
+   * Deltas only, with no start or end frame. There is nothing to end — a
+   * provider simply stops sending reasoning and starts sending content — so a
+   * consumer closes the block on the next `text` or `tool_call`, or when the
+   * turn does, exactly the way it already segments `text`.
+   *
+   * Only ever emitted for the model call the user is watching: a summarizer's
+   * reasoning, and a sub-agent's, are dropped for the same reason their text is.
+   */
+  | { type: 'reasoning'; delta: string }
   /** The current plan snapshot, replacing any previous one. */
   | { type: 'todos'; todos: DeepAgentTodo[] }
   /**

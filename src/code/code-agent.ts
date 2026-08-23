@@ -389,8 +389,10 @@ export async function runCodeStream(
   // A coding turn is long and mostly narration, so it is streamed token by token
   // like a chat's (`llm/token-stream.ts`); there is always somebody watching this
   // route, unlike a background task's.
-  const tokenStream = createTokenStream(deps.createMiddleware, (delta) =>
-    onEvent({ type: 'text', delta }),
+  const tokenStream = createTokenStream(
+    deps.createMiddleware,
+    (delta) => onEvent({ type: 'text', delta }),
+    { onReasoning: (delta) => onEvent({ type: 'reasoning', delta }) },
   );
 
   // A rejected attempt is surfaced for the same reason as on the chat path: the

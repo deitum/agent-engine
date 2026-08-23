@@ -48,6 +48,13 @@ export async function aggregateCompletion(
       content += choice.delta.content;
     }
 
+    // `delta.reasoning_content` is deliberately dropped, not overlooked. This
+    // folds a stream back into the single completion a non-streamed `invoke`
+    // expects, and every caller of that is a call nobody is watching — a
+    // sub-agent, a one-shot, a background task. Their working-out has nowhere to
+    // go, and appending it to `content` would put it in the answer. Reasoning
+    // that is meant to be seen is relayed live instead (`llm/token-stream.ts`).
+
     for (const fragment of choice.delta.tool_calls ?? []) {
       const current = toolAcc.get(fragment.index) ?? { id: '', name: '', arguments: '' };
       if (fragment.id) {
